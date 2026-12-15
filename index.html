@@ -210,6 +210,18 @@
   .cyc{display:flex;justify-content:space-between;gap:8px;font-size:14px;padding:7px 2px;border-bottom:1px solid var(--line)}
   .cyc.on{font-weight:800;color:var(--navy)}
   .cyc i{color:var(--soft);font-style:normal;font-feature-settings:"tnum" 1}
+  .slot{padding:10px 0;border-top:1px solid var(--line)}
+  .gcard .slot:first-of-type{border-top:0;padding-top:4px}
+  .slot-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .slot-h b{font-size:14px;font-weight:800;color:var(--navy)}
+  .slot-h i{font-size:13px;color:var(--soft);font-style:normal;font-feature-settings:"tnum" 1}
+  .slot .names{font-size:23px;margin-top:2px}
+  .daysep{font-size:13px;font-weight:800;color:var(--soft);margin:14px 0 6px 2px}
+  .preview{margin:4px 0 10px}
+  .prev-day{background:var(--paper);border:1px solid var(--line);border-radius:10px;
+            padding:9px 12px;margin-bottom:6px}
+  .prev-day b{display:block;font-size:14px;font-weight:800}
+  .prev-day span{display:block;font-size:14px;color:var(--soft);margin-top:2px}
   @media (prefers-reduced-motion: reduce){*{transition:none !important;animation:none !important}}
 </style>
 </head>
@@ -336,6 +348,8 @@
           if(!Array.isArray(o.periods) || !o.periods.length) o.periods = defaults().periods;
           if(!o.guard || !Array.isArray(o.guard.names)) o.guard = gdefaults();
           if(!o.guard.fixed) o.guard.fixed = {};
+          if(typeof o.guard.startTurn !== "number") o.guard.startTurn = 1;
+          if(typeof o.guard.seed !== "number") o.guard.seed = 7351;
           if(!Array.isArray(o.guard.skips)) o.guard.skips = [];
           if(!Array.isArray(o.guard.breaks) || o.guard.breaks.length !== 7) o.guard.breaks = [2,2,2,2,2,1,0];
           state = o; return true;
@@ -898,6 +912,8 @@
             if(!Array.isArray(o.periods)||!o.periods.length) o.periods=defaults().periods;
             if(!o.guard || !Array.isArray(o.guard.names)) o.guard=gdefaults();
             if(!o.guard.fixed) o.guard.fixed={};
+            if(typeof o.guard.startTurn!=="number") o.guard.startTurn=1;
+            if(typeof o.guard.seed!=="number") o.guard.seed=7351;
             if(!Array.isArray(o.guard.skips)) o.guard.skips=[];
             if(!Array.isArray(o.guard.breaks) || o.guard.breaks.length!==7) o.guard.breaks=[2,2,2,2,2,1,0];
             cb(o);
@@ -938,73 +954,129 @@
 
   /* ---------- guard duty (שמירות הפסקה) ---------- */
   function gdefaults(){
-    return { title:"", names:[], start:dateKey(new Date()), skips:[], fixed:{}, breaks:[2,2,2,2,2,1,0] };
+    return { title:"", names:[], start:dateKey(new Date()), startTurn:1, seed:(Date.now() % 100000) + 1,
+             skips:[], fixed:{}, breaks:[2,2,2,2,2,1,0] };
   }
   function G(){ if(!state.guard) state.guard = gdefaults(); return state.guard; }
+  function mod(a,n){ return ((a % n) + n) % n; }
+  function pairText(p){ return p[0] + " ו" + p[1]; }
 
-  function gpairs(){
-    var n = G().names, out = [], i = 0, j = n.length - 1;
-    while(i < j){ out.push([n[i], n[j]]); i++; j--; }
-    if(i === j && n.length) out.push([n[i], n[0]]);
+  /* how many pairs make up one full round */
+  function pairCount(){
+    var n = G().names.length;
+    if(n < 2) return 0;
+    return Math.floor(n / 2) + (n % 2);
+  }
+
+  /* deterministic shuffle: same cycle always gives the same pairs,
+     on every device and every time the app opens */
+  function rngFrom(seed){
+    var s = seed >>> 0;
+    return function(){ s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  }
+  var _pcache = {};
+  function pairsForCycle(c){
+    var g = G(), key = c + "|" + g.seed + "|" + g.names.join("|");
+    if(_pcache.key === key) return _pcache.val;
+    var names = g.names.slice();
+    var rnd = rngFrom((g.seed || 1) * 7919 + c * 104729 + 12345);
+    var i, j, t;
+    for(i = names.length - 1; i > 0; i--){
+      j = Math.floor(rnd() * (i + 1));
+      t = names[i]; names[i] = names[j]; names[j] = t;
+    }
+    var out = [];
+    for(i = 0; i + 1 < names.length; i += 2) out.push([names[i], names[i + 1]]);
+    if(names.length % 2) out.push([names[names.length - 1], names[0]]);
+    _pcache = { key: key, val: out };
     return out;
   }
-  function isDutyDay(date){
-    var g = G();
-    if(!g.breaks[date.getDay()]) return false;
-    if(g.skips.indexOf(dateKey(date)) >= 0) return false;
-    return true;
-  }
-  function dutyIndex(date){
-    var g = G(), P = gpairs().length;
+  function pairAt(abs){
+    var P = pairCount();
     if(!P) return null;
-    var dk = dateKey(date);
-    if(g.fixed[dk] != null) return ((g.fixed[dk] % P) + P) % P;
-    if(!isDutyDay(date)) return null;
+    var c = Math.floor(abs / P), pos = mod(abs, P);
+    var list = pairsForCycle(c);
+    return list[pos] || null;
+  }
+
+  function breaksOn(date){
+    var g = G();
+    if(g.skips.indexOf(dateKey(date)) >= 0) return 0;
+    return g.breaks[date.getDay()] || 0;
+  }
+  function isDutyDay(date){ return breaksOn(date) > 0; }
+
+  /* how many guard slots were consumed before this date */
+  function slotsBefore(date){
+    var g = G();
     var st = new Date(g.start + "T00:00:00");
     if(isNaN(st.getTime())) return null;
     var d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    st = new Date(st.getFullYear(), st.getMonth(), st.getDate());
     if(d < st) return null;
     var count = 0, cur = new Date(st.getTime()), k = 0;
-    while(dateKey(cur) !== dk && k < 3000){
-      if(isDutyDay(cur)) count++;
+    while(dateKey(cur) !== dateKey(d) && k < 3000){
+      count += breaksOn(cur);
       cur.setDate(cur.getDate() + 1); k++;
     }
-    return count % P;
+    return count;
   }
-  function dutyFor(date){
-    var i = dutyIndex(date);
-    if(i === null) return null;
-    var p = gpairs()[i];
-    if(!p) return null;
-    return { names: p, idx: i, breaks: G().breaks[date.getDay()] || 1 };
+
+  /* every guard slot of one day: [{br, abs, pos, names}] */
+  function daySlots(date){
+    var g = G(), P = pairCount();
+    if(!P) return [];
+    var b = breaksOn(date);
+    if(!b) return [];
+    var base = slotsBefore(date);
+    if(base === null) return [];
+    base += (g.startTurn || 1) - 1;
+    var out = [], i;
+    for(i = 0; i < b; i++){
+      var key = dateKey(date) + "#" + (i + 1);
+      var abs = (g.fixed[key] != null) ? g.fixed[key] : (base + i);
+      var p = pairAt(abs);
+      if(!p) continue;
+      out.push({ br: i + 1, abs: abs, pos: mod(abs, P), names: p });
+    }
+    return out;
   }
-  function nextDuties(from, n){
+
+  /* the slot right after (date, br) in the global order */
+  function nextSlotRef(date, br){
+    if(br < breaksOn(date)) return { date: new Date(date.getTime()), br: br + 1 };
+    var d = new Date(date.getTime()), k = 0;
+    d.setDate(d.getDate() + 1);
+    while(!isDutyDay(d) && k < 90){ d.setDate(d.getDate() + 1); k++; }
+    if(!isDutyDay(d)) return null;
+    return { date: d, br: 1 };
+  }
+  function postponeSlot(date, br){
+    var here = daySlots(date).filter(function(s){ return s.br === br; })[0];
+    if(!here) return;
+    var ref = nextSlotRef(date, br);
+    if(!ref) return;
+    var there = daySlots(ref.date).filter(function(s){ return s.br === ref.br; })[0];
+    if(!there) return;
+    G().fixed[dateKey(date) + "#" + br] = there.abs;
+    G().fixed[dateKey(ref.date) + "#" + ref.br] = here.abs;
+    persist();
+  }
+
+  function upcomingSlots(from, n){
     var out = [], d = new Date(from.getTime()), k = 0;
     d.setHours(0, 0, 0, 0);
     while(out.length < n && k < 160){
-      var du = dutyFor(d);
-      if(du) out.push({ date: new Date(d.getTime()), duty: du });
+      daySlots(d).forEach(function(s){
+        if(out.length < n) out.push({ date: new Date(d.getTime()), slot: s });
+      });
       d.setDate(d.getDate() + 1); k++;
     }
     return out;
   }
-  function postpone(date){
-    var cur = dutyIndex(date);
-    if(cur === null) return;
-    var d = new Date(date.getTime());
-    d.setDate(d.getDate() + 1);
-    var k = 0;
-    while(!isDutyDay(d) && k < 90){ d.setDate(d.getDate() + 1); k++; }
-    var nxt = dutyIndex(d);
-    if(nxt === null) return;
-    G().fixed[dateKey(date)] = nxt;
-    G().fixed[dateKey(d)] = cur;
-    persist();
-  }
   function dayLabel(date){
     return "יום " + DAYS[date.getDay()] + " " + date.getDate() + "." + (date.getMonth() + 1);
   }
-  function breaksLabel(n){ return n === 1 ? "הפסקה אחת" : n + " הפסקות"; }
 
   function reportText(weeks){
     var g = G(), lines = [];
@@ -1013,11 +1085,13 @@
     var end = new Date(d.getTime()); end.setDate(end.getDate() + weeks * 7);
     var k = 0;
     while(d < end && k < 40){
-      var du = dutyFor(d);
-      if(du){
+      var ss = daySlots(d);
+      if(ss.length){
         lines.push("");
-        lines.push(dayLabel(d) + " · " + breaksLabel(du.breaks));
-        lines.push(du.names[0] + "  +  " + du.names[1]);
+        lines.push(dayLabel(d));
+        ss.forEach(function(s){
+          lines.push("הפסקה " + s.br + ": " + pairText(s.names));
+        });
       }
       d.setDate(d.getDate() + 1); k++;
     }
@@ -1027,19 +1101,27 @@
   function dutyCard(label, date, isMain){
     var c = el("div", "gcard" + (isMain ? " main" : ""));
     c.appendChild(el("p", "w", label + " · " + dayLabel(date)));
-    var du = dutyFor(date);
-    if(!du){
+    var ss = daySlots(date);
+    if(!ss.length){
       c.appendChild(el("p", "names", "אין שמירה"));
       c.appendChild(el("p", "meta", date.getDay() === 6 ? "שבת" : "יום ללא שמירה"));
       return c;
     }
-    c.appendChild(el("p", "names", du.names[0] + "  +  " + du.names[1]));
-    c.appendChild(el("p", "meta", breaksLabel(du.breaks) + " · תור " + (du.idx + 1) + " מתוך " + gpairs().length));
-    if(isMain){
-      var b = el("button", "act", "מישהו לא הגיע — דחיית התור ליום הבא");
-      b.onclick = function(){ postpone(date); };
-      c.appendChild(b);
-    }
+    var P = pairCount();
+    ss.forEach(function(s){
+      var r = el("div", "slot");
+      var head = el("div", "slot-h");
+      head.appendChild(el("b", null, "הפסקה " + s.br));
+      head.appendChild(el("i", null, "תור " + (s.pos + 1) + "/" + P));
+      r.appendChild(head);
+      r.appendChild(el("p", "names", pairText(s.names)));
+      if(isMain){
+        var b = el("button", "act", "לא הגיעו — דחייה להפסקה הבאה");
+        b.onclick = function(){ postponeSlot(date, s.br); };
+        r.appendChild(b);
+      }
+      c.appendChild(r);
+    });
     return c;
   }
 
@@ -1047,7 +1129,7 @@
     var host = $("#guard-body");
     if(!host) return;
     host.innerHTML = "";
-    if(!G().names.length){
+    if(G().names.length < 2){
       var e = el("div", "empty");
       e.appendChild(el("p", null, "כדי להתחיל צריך את רשימת שמות הילדים."));
       var b = el("button", "cta", "הוספת רשימת שמות");
@@ -1069,25 +1151,40 @@
     host.appendChild(gb);
 
     host.appendChild(el("p", "note", "התורים הבאים"));
-    var list = el("div");
-    nextDuties(today, 12).forEach(function(x, i){
-      var r = el("div", "grow" + (i === 0 && dateKey(x.date) === dateKey(today) ? " is-today" : ""));
-      r.appendChild(el("b", null, x.duty.names[0] + " + " + x.duty.names[1]));
-      r.appendChild(el("span", null, dayLabel(x.date)));
+    var list = el("div"), lastDay = "";
+    upcomingSlots(today, 16).forEach(function(x){
+      var dk = dateKey(x.date);
+      if(dk !== lastDay){
+        lastDay = dk;
+        list.appendChild(el("p", "daysep", dayLabel(x.date)));
+      }
+      var r = el("div", "grow" + (dk === dateKey(today) ? " is-today" : ""));
+      r.appendChild(el("b", null, pairText(x.slot.names)));
+      r.appendChild(el("span", null, "הפסקה " + x.slot.br));
       list.appendChild(r);
     });
     host.appendChild(list);
-    host.appendChild(el("p", "note", G().names.length + " ילדים · סבב של " + gpairs().length + " תורים"));
+    host.appendChild(el("p", "note", G().names.length + " ילדים · " + pairCount() +
+      " זוגות בסבב · ההגרלה נעשית מחדש בכל סבב"));
   }
 
   function guardStrip(box, date){
-    var du = dutyFor(date);
-    if(!du) return;
+    var ss = daySlots(date);
+    if(!ss.length) return;
     var c = el("div", "gcard");
     c.style.marginBottom = "12px";
-    c.appendChild(el("p", "w", "שמירת הפסקה היום"));
-    c.appendChild(el("p", "names", du.names[0] + "  +  " + du.names[1]));
     c.style.cursor = "pointer";
+    c.appendChild(el("p", "w", "שמירות הפסקה היום"));
+    ss.forEach(function(s){
+      var line = el("div", "slot");
+      var h = el("div", "slot-h");
+      h.appendChild(el("b", null, "הפסקה " + s.br));
+      line.appendChild(h);
+      var p = el("p", "names", pairText(s.names));
+      p.style.fontSize = "21px";
+      line.appendChild(p);
+      c.appendChild(line);
+    });
     c.onclick = function(){ go("guard"); };
     box.appendChild(c);
   }
@@ -1095,14 +1192,12 @@
   function openReport(weeks){
     var txt = reportText(weeks);
     var s = sheet(weeks === 1 ? "דוח לשבוע הקרוב" : "דוח לשבועיים הקרובים");
-    var pre = el("div", "report", txt);
-    s.appendChild(pre);
+    s.appendChild(el("div", "report", txt));
     var actions = el("div", "sheet-actions");
     var shareBtn = el("button", "cta", "שליחה בוואטסאפ");
     shareBtn.onclick = function(){
-      if(navigator.share){
-        navigator.share({ text: txt }).catch(function(){});
-      } else {
+      if(navigator.share){ navigator.share({ text: txt }).catch(function(){}); }
+      else {
         try{ navigator.clipboard.writeText(txt); shareBtn.textContent = "הועתק — אפשר להדביק"; }
         catch(e){ shareBtn.textContent = "לא הצלחתי להעתיק"; }
       }
@@ -1123,31 +1218,82 @@
     var title = el("input"); title.type = "text"; title.value = g.title || ""; title.placeholder = "ויתור 2";
     s.appendChild(field("שם הכיתה (מופיע בדוח)", title));
 
-    var start = el("input"); start.type = "date"; start.value = g.start;
-    s.appendChild(field("תאריך תחילת הסבב", start));
-
     var ta = el("textarea"); ta.className = "names";
     ta.value = g.names.join("\n");
     ta.placeholder = "שם בכל שורה";
-    s.appendChild(field("רשימת הילדים (לפי הסדר)", ta));
-    var cnt = el("p", "note", g.names.length + " ילדים · " + gpairs().length + " תורים בסבב");
+    s.appendChild(field("רשימת הילדים", ta));
+    var cnt = el("p", "note", g.names.length + " ילדים · " + pairCount() + " זוגות בסבב");
     s.appendChild(cnt);
     ta.addEventListener("input", function(){
       var n = ta.value.split("\n").map(function(x){ return x.trim(); }).filter(Boolean).length;
-      cnt.textContent = n + " ילדים · " + (Math.floor(n / 2) + (n % 2)) + " תורים בסבב";
+      cnt.textContent = n + " ילדים · " + (n < 2 ? 0 : Math.floor(n / 2) + (n % 2)) + " זוגות בסבב";
     });
+    s.appendChild(el("p", "note", "הזוגות נבחרים בהגרלה. כל ילד שומר פעם אחת בכל סבב, " +
+      "וכשהסבב נגמר נערכת הגרלה חדשה."));
 
-    s.appendChild(el("p", "note", "ימים ללא שמירה (חגים, חופשות, טיולים) — התור נדחה ולא מתקדם."));
+    s.appendChild(el("p", "note", "אפשר להתחיל מתאריך שכבר עבר — האפליקציה תחשב אחורה ותמשיך מהמקום הנכון."));
+    var start = el("input"); start.type = "date"; start.value = g.start;
+    s.appendChild(field("התאריך שבו התחילו השמירות", start));
+
+    var turn = el("input"); turn.type = "number"; turn.min = "1"; turn.value = String(g.startTurn || 1);
+    s.appendChild(field("איזה תור היה בהפסקה הראשונה של אותו יום", turn));
+
+    var prev = el("div", "preview");
+    s.appendChild(prev);
+    function drawPreview(){
+      prev.innerHTML = "";
+      var sv = { start:g.start, startTurn:g.startTurn, names:g.names };
+      g.start = start.value || g.start;
+      g.startTurn = parseInt(turn.value, 10) || 1;
+      g.names = ta.value.split("\n").map(function(x){ return x.trim(); }).filter(Boolean);
+      var d = new Date(g.start + "T00:00:00");
+      if(!isNaN(d.getTime()) && g.names.length >= 2){
+        prev.appendChild(el("p", "daysep", "כך ייראו שלושת הימים הראשונים:"));
+        var k = 0, shown = 0;
+        while(shown < 3 && k < 20){
+          var ss = daySlots(d);
+          if(ss.length){
+            shown++;
+            var line = el("div", "prev-day");
+            line.appendChild(el("b", null, dayLabel(d)));
+            ss.forEach(function(x){
+              line.appendChild(el("span", null, "הפסקה " + x.br + ": " + pairText(x.names)));
+            });
+            prev.appendChild(line);
+          }
+          d = addDays(d, 1); k++;
+        }
+      }
+      g.start = sv.start; g.startTurn = sv.startTurn; g.names = sv.names;
+    }
+    start.addEventListener("change", drawPreview);
+    turn.addEventListener("input", drawPreview);
+    ta.addEventListener("input", drawPreview);
+    drawPreview();
+
+    var shuffle = el("button", "ghost", "הגרלה מחדש");
+    shuffle.style.width = "100%";
+    shuffle.onclick = function(){
+      g.seed = Math.floor(Math.random() * 100000) + 1;
+      g.fixed = {};
+      _pcache = {};
+      drawPreview();
+      shuffle.textContent = "הוגרל מחדש";
+      setTimeout(function(){ shuffle.textContent = "הגרלה מחדש"; }, 1500);
+    };
+    s.appendChild(shuffle);
+
+    s.appendChild(el("p", "note", "ימים ללא שמירה (חגים, חופשות, טיולים) — התור לא מתקדם."));
     var hd = el("input"); hd.type = "date";
     var chips = el("div", "chiprow");
     function drawChips(){
       chips.innerHTML = "";
-      g.skips.slice().sort().forEach(function(dk, i){
+      g.skips.slice().sort().forEach(function(dk){
         var sp = el("span");
         var dd = new Date(dk + "T00:00:00");
         sp.appendChild(document.createTextNode(dd.getDate() + "." + (dd.getMonth() + 1)));
         var x = el("button", null, "✕");
-        x.onclick = function(){ g.skips.splice(g.skips.indexOf(dk), 1); drawChips(); };
+        x.onclick = function(){ g.skips.splice(g.skips.indexOf(dk), 1); drawChips(); drawPreview(); };
         sp.appendChild(x);
         chips.appendChild(sp);
       });
@@ -1155,7 +1301,7 @@
     }
     drawChips();
     hd.onchange = function(){
-      if(hd.value && g.skips.indexOf(hd.value) < 0){ g.skips.push(hd.value); drawChips(); hd.value = ""; }
+      if(hd.value && g.skips.indexOf(hd.value) < 0){ g.skips.push(hd.value); drawChips(); drawPreview(); hd.value = ""; }
     };
     s.appendChild(field("הוספת יום ללא שמירה", hd));
     s.appendChild(chips);
@@ -1166,23 +1312,25 @@
       if(String(g.breaks[5]) === o[0]) op.selected = true;
       fri.appendChild(op);
     });
-    s.appendChild(field("יום שישי", fri));
+    fri.addEventListener("change", function(){ g.breaks[5] = parseInt(fri.value, 10); drawPreview(); });
+    s.appendChild(field("כמה הפסקות בשישי", fri));
 
-    var cyc = el("div");
-    cyc.style.marginTop = "14px";
-    function drawCycle(){
+    var cyc = el("div"); cyc.style.marginTop = "14px";
+    var showCyc = el("button", "ghost", "הצגת הסבב הנוכחי");
+    showCyc.style.width = "100%";
+    showCyc.onclick = function(){
       cyc.innerHTML = "";
-      var cur = dutyIndex(new Date());
-      gpairs().forEach(function(p, i){
-        var r = el("div", "cyc" + (i === cur ? " on" : ""));
-        r.appendChild(el("span", null, p[0] + " + " + p[1]));
+      var P = pairCount(), todaySlots = daySlots(new Date());
+      var curAbs = todaySlots.length ? todaySlots[0].abs : 0;
+      var c = Math.floor(curAbs / P), curPos = mod(curAbs, P);
+      pairsForCycle(c).forEach(function(p, i){
+        var r = el("div", "cyc" + (i === curPos ? " on" : ""));
+        r.appendChild(el("span", null, pairText(p)));
         r.appendChild(el("i", null, "תור " + (i + 1)));
         cyc.appendChild(r);
       });
-    }
-    var showCyc = el("button", "ghost", "הצגת הסבב המלא");
-    showCyc.style.width = "100%";
-    showCyc.onclick = function(){ drawCycle(); showCyc.classList.add("hidden"); };
+      showCyc.classList.add("hidden");
+    };
     s.appendChild(showCyc);
     s.appendChild(cyc);
 
@@ -1191,19 +1339,24 @@
     save.onclick = function(){
       g.title = title.value.trim();
       var newStart = start.value || g.start;
+      var newTurn = parseInt(turn.value, 10) || 1;
       var names = ta.value.split("\n").map(function(x){ return x.trim(); }).filter(Boolean);
-      if(newStart !== g.start || names.join("|") !== g.names.join("|")) g.fixed = {};
+      if(newStart !== g.start || newTurn !== g.startTurn || names.join("|") !== g.names.join("|")) g.fixed = {};
       g.start = newStart;
+      g.startTurn = newTurn;
       g.names = names;
       g.breaks[5] = parseInt(fri.value, 10);
+      _pcache = {};
       closeModal(); persist();
     };
     s.appendChild(save);
 
-    var reset = el("button", "danger", "איפוס הסבב להתחלה (מהיום)");
+    var reset = el("button", "danger", "איפוס — הגרלה חדשה שמתחילה היום");
     reset.style.width = "100%";
     reset.onclick = function(){
-      g.start = dateKey(new Date()); g.fixed = {};
+      g.start = dateKey(new Date()); g.startTurn = 1; g.fixed = {};
+      g.seed = Math.floor(Math.random() * 100000) + 1;
+      _pcache = {};
       closeModal(); persist();
     };
     s.appendChild(reset);
